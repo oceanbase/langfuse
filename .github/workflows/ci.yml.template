@@ -14,10 +14,6 @@ env:
 
 jobs:
   build-lint:
-    env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      DIRECT_URL: postgresql://postgres:postgres@localhost:5432/postgres
     runs-on: ubuntu-latest
 
     steps:
@@ -25,7 +21,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Start containers
-        run: docker compose -f "docker-compose.yml" up -d --build
+        run: |
+          ./deploy.sh init-env
+          source .env
+          database_url="postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5432/postgres"
+          echo "DATABASE_URL=$database_url" >> "$GITHUB_ENV"
+          echo "SHADOW_DATABASE_URL=$database_url" >> "$GITHUB_ENV"
+          echo "DIRECT_URL=$database_url" >> "$GITHUB_ENV"
+          docker compose -f "docker-compose.yml" up -d --build
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v2.2.4

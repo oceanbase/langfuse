@@ -112,6 +112,8 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN_READ }}
       - name: Set NEXT_PUBLIC_BUILD_ID
         run: echo "NEXT_PUBLIC_BUILD_ID=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+      - name: Generate temporary Compose secrets
+        run: ./deploy.sh init-env
       - name: Build and run both images from compose
         run: |
           docker compose --progress plain --verbose -f docker-compose.build.yml build --print > /tmp/bake.json

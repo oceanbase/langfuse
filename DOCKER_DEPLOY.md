@@ -11,35 +11,34 @@
 
 ## 🚀 快速开始
 
-### 方法一：一键部署（推荐）
+### 方法一：生成部署配置（推荐）
 
 ```bash
-# 运行快速启动脚本
-./quick-start.sh
+# 首次运行时生成 .env；已有文件不会被覆盖
+./deploy.sh init-env
+# 检查 .env 中的部署地址及镜像设置后启动
+./deploy.sh build
+./deploy.sh start full
 ```
 
-这个脚本会自动：
-- 检查环境要求
-- 创建环境变量文件
-- 生成安全密钥
-- 构建 Docker 镜像
-- 启动所有服务
-- 等待服务就绪
+`init-env` 会为 PostgreSQL、ClickHouse、Redis、MinIO 和 Langfuse 生成独立随机密钥，并以仅当前用户可读的权限保存到 `.env`。请备份该文件；重启和升级时继续使用原有密钥。
+将生成的 `NEXTAUTH_URL` 改为用户实际访问的地址，然后运行 `./deploy.sh validate-env` 检查配置。
 
 ### 方法二：手动部署
 
 ```bash
 # 1. 创建环境变量文件
 cp env.template .env
+chmod 600 .env
 
-# 2. 编辑环境变量（可选）
+# 2. 填写空白的密钥、数据库密码和部署地址（必需）
 nano .env
 
 # 3. 构建镜像
 ./deploy.sh build
 
 # 4. 启动服务
-./deploy.sh start
+./deploy.sh start full
 ```
 
 ## 📁 文件说明
@@ -47,7 +46,6 @@ nano .env
 ### 部署脚本
 
 - `deploy.sh` - 主要的部署管理脚本
-- `quick-start.sh` - 一键快速启动脚本
 - `env.template` - 环境变量配置模板
 
 ### Docker 配置文件
@@ -98,14 +96,16 @@ nano .env
 #### 数据库配置
 ```bash
 # PostgreSQL
-DATABASE_URL=postgresql://postgres:postgres@postgres:5432/postgres
+# 使用内置 PostgreSQL 时留空，由容器根据 POSTGRES_PASSWORD 构建连接串
+DATABASE_URL=
+POSTGRES_PASSWORD=<随机密码>
 
 # ClickHouse
 CLICKHOUSE_URL=http://clickhouse:8123
-CLICKHOUSE_PASSWORD=clickhouse
+CLICKHOUSE_PASSWORD=<随机密码>
 
 # Redis
-REDIS_AUTH=myredissecret
+REDIS_AUTH=<随机密码>
 ```
 
 ### 生成安全密钥
@@ -118,25 +118,27 @@ openssl rand -base64 32
 openssl rand -hex 32
 ```
 
+PostgreSQL、ClickHouse、Redis、MinIO 和 `SALT` 也应分别生成随机值。
+
 ## 🌐 服务访问
 
 部署完成后，可以通过以下地址访问服务：
 
 | 服务 | 地址 | 说明 |
 |------|------|------|
-| Langfuse Web | http://localhost:3000 | 主应用界面 |
-| MinIO 控制台 | http://localhost:9091 | 对象存储管理 |
-| ClickHouse | http://localhost:8123 | 分析数据库 |
-| Redis | localhost:6379 | 缓存服务 |
-| PostgreSQL | localhost:5432 | 主数据库 |
+| Langfuse Web | http://localhost:3001 | 主应用界面 |
+| MinIO 控制台 | http://localhost:9091 | 仅本机访问 |
+| ClickHouse | http://localhost:8123 | 仅本机访问 |
+| Redis | localhost:6379 | 仅本机访问 |
+| PostgreSQL | localhost:5432 | 仅本机访问 |
 
-### 默认凭据
+### 登录凭据
 
 | 服务 | 用户名 | 密码 |
 |------|--------|------|
-| MinIO | minio | miniosecret |
-| PostgreSQL | postgres | postgres |
-| ClickHouse | clickhouse | clickhouse |
+| MinIO | minio | `.env` 中的 `LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY` |
+| PostgreSQL | postgres | `.env` 中的 `POSTGRES_PASSWORD` |
+| ClickHouse | clickhouse | `.env` 中的 `CLICKHOUSE_PASSWORD` |
 
 ## 📊 监控和日志
 
@@ -272,23 +274,26 @@ docker-compose -f docker-compose.build.yml ps
 
 客户在生产环境中部署时，请确保：
 
-1. **修改所有默认密码**：
+1. **设置独立随机密钥和密码**：
    ```bash
    # 在 .env 文件中修改
-   NEXTAUTH_SECRET=your-production-secret
-   ENCRYPTION_KEY=your-production-encryption-key
-   SALT=your-production-salt
-   POSTGRES_PASSWORD=your-secure-postgres-password
-   CLICKHOUSE_PASSWORD=your-secure-clickhouse-password
-   REDIS_AUTH=your-secure-redis-password
+   NEXTAUTH_SECRET=<随机值>
+   ENCRYPTION_KEY=<openssl rand -hex 32 的输出>
+   SALT=<随机值>
+   POSTGRES_PASSWORD=<随机值>
+   CLICKHOUSE_PASSWORD=<随机值>
+   REDIS_AUTH=<随机值>
+   LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=<随机值>
    ```
+
+   以前使用过公开示例值的部署应核查实际使用情况并轮换凭据。`ENCRYPTION_KEY` 用于解密已有数据，不能直接改动已运行实例；轮换前须制定数据迁移或重新加密方案。更改 `SALT` 会影响已有 API Key 的验证。直接运行 `docker compose` 时也必须提供 `.env`，缺少必填项会中止配置解析。
+   对已有数据卷，单纯修改 `.env` 中的 `POSTGRES_PASSWORD` 不会修改数据库内保存的密码。先在 PostgreSQL 中轮换账号密码，再同步更新 `.env` 和应用连接串；其他中间件也需按各自的凭据轮换流程处理。
 
 2. **配置防火墙规则**：
    ```bash
    # 只开放必要端口
-   sudo ufw allow 3000/tcp  # Langfuse Web
+   sudo ufw allow 3001/tcp  # Langfuse Web
    sudo ufw allow 9090/tcp  # MinIO API
-   sudo ufw allow 9091/tcp  # MinIO Console
    sudo ufw enable
    ```
 

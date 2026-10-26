@@ -115,6 +115,8 @@ check_env_file() {
             export "$line"
         fi
     done < .env
+
+    validate_deployment_secrets
     
     # 如果配置了 Harbor 仓库，自动设置镜像名称
     local harbor_registry="${HARBOR_REGISTRY:-}"
@@ -165,10 +167,61 @@ check_env_file() {
     log_success "环境变量加载完成"
 }
 
+# Reject credentials copied from older deployment examples.
+validate_deployment_secrets() {
+    local name value
+    local required_secrets=(NEXTAUTH_SECRET SALT ENCRYPTION_KEY POSTGRES_PASSWORD CLICKHOUSE_PASSWORD REDIS_AUTH LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY)
+    for name in "${required_secrets[@]}"; do
+        value="${!name:-}"
+        if [[ -z "$value" ]]; then
+            log_error "$name 未设置；请在 .env 中配置随机值"
+            exit 1
+        fi
+    done
+
+    if [[ ! "$ENCRYPTION_KEY" =~ ^[[:xdigit:]]{64}$ ]] || [[ "$ENCRYPTION_KEY" =~ ^0+$ ]]; then
+        log_error "ENCRYPTION_KEY 必须是随机生成的 64 位十六进制字符串"
+        exit 1
+    fi
+
+    for name in NEXTAUTH_SECRET SALT POSTGRES_PASSWORD DATABASE_PASSWORD CLICKHOUSE_PASSWORD REDIS_AUTH LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY; do
+        value="${!name:-}"
+        case "$value" in
+            secret|mysecret|salt|mysalt|postgres|clickhouse|myredissecret|miniosecret)
+                log_error "$name 仍使用公开的示例凭据；请先轮换"
+                exit 1
+                ;;
+        esac
+    done
+
+    for name in DATABASE_URL DIRECT_URL; do
+        value="${!name:-}"
+        if [[ "$value" == *'postgres:postgres@'* ]]; then
+            log_error "$name 仍包含公开的 PostgreSQL 示例密码；请更新或留空以自动构建"
+            exit 1
+        fi
+    done
+}
+
 # 创建环境变量模板
 create_env_template() {
-    cat > .env << 'EOF'
+    if ! command -v openssl &> /dev/null; then
+        log_error "生成部署密钥需要 openssl"
+        exit 1
+    fi
+
+    local postgres_password clickhouse_password redis_password minio_password nextauth_secret salt encryption_key
+    postgres_password=$(openssl rand -hex 32)
+    clickhouse_password=$(openssl rand -hex 32)
+    redis_password=$(openssl rand -hex 32)
+    minio_password=$(openssl rand -hex 32)
+    nextauth_secret=$(openssl rand -hex 32)
+    salt=$(openssl rand -hex 32)
+    encryption_key=$(openssl rand -hex 32)
+    umask 077
+    cat > .env << EOF
 # Langfuse 部署环境变量配置
+# 首次创建时生成随机值；已有数据的密钥不可随意更换。
 
 # 镜像标签
 LANGFUSE_WEB_IMAGE=powerrag-langfuse-web:release-1.3.0
@@ -181,24 +234,31 @@ LANGFUSE_WEB_TAG=release-1.3.0
 LANGFUSE_WORKER_TAG=release-1.3.0
 
 # 数据库配置
-DATABASE_URL=postgresql://postgres:postgres@postgres:5432/postgres
+DATABASE_URL=
+DIRECT_URL=
+POSTGRES_PASSWORD=$postgres_password
 POSTGRES_VERSION=latest
 
 # ClickHouse 配置
 CLICKHOUSE_URL=http://clickhouse:8123
 CLICKHOUSE_MIGRATION_URL=clickhouse://clickhouse:9000
 CLICKHOUSE_USER=clickhouse
-CLICKHOUSE_PASSWORD=clickhouse
+CLICKHOUSE_PASSWORD=$clickhouse_password
 
 # Redis 配置
 REDIS_HOST=redis
 REDIS_PORT=6379
-REDIS_AUTH=myredissecret
+REDIS_AUTH=$redis_password
 
-# 安全配置 (请修改这些值)
-NEXTAUTH_SECRET=mysecret
-SALT=mysalt
-ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000
+# 本地 MinIO 的访问密钥；媒体上传和批量导出默认复用它。
+LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID=minio
+LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=$minio_password
+
+# 安全配置
+NEXTAUTH_URL=http://localhost:3001
+NEXTAUTH_SECRET=$nextauth_secret
+SALT=$salt
+ENCRYPTION_KEY=$encryption_key
 
 # 功能开关
 TELEMETRY_ENABLED=true
@@ -215,6 +275,7 @@ LANGFUSE_INIT_USER_EMAIL=
 LANGFUSE_INIT_USER_NAME=
 LANGFUSE_INIT_USER_PASSWORD=
 EOF
+    log_success "已生成仅当前用户可读的 .env；请检查部署地址和镜像配置"
 }
 
 # 构建镜像
@@ -867,6 +928,8 @@ show_help() {
     echo "  logs            查看日志 (可选指定服务名)"
     echo "  cleanup         清理所有资源"
     echo "  help            显示此帮助信息"
+    echo "  init-env        生成带随机密钥的 .env（仅在文件不存在时）"
+    echo "  validate-env    检查 .env 中的必需密钥和公开示例凭据"
     echo ""
     echo "服务参数:"
     echo "  web       仅启动/停止 Web 服务"
@@ -914,6 +977,16 @@ main() {
     local command=${1:-"help"}
     
     case $command in
+        "init-env")
+            if [ -e .env ] || [ -L .env ]; then
+                log_error ".env 已存在，未覆盖现有密钥"
+                exit 1
+            fi
+            create_env_template
+            ;;
+        "validate-env")
+            check_env_file
+            ;;
         "build")
             check_docker
             check_env_file

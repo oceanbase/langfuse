@@ -53,6 +53,9 @@ Bridge 服务用于配置远程 Ragflow On OceanBase 应用程序调用和评分
 ### 构建镜像
 
 ```bash
+# 首次部署：生成包含随机凭据的 .env
+./deploy.sh init-env
+
 # 构建所有镜像
 ./deploy.sh build
 
